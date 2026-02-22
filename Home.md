@@ -23,3 +23,6 @@ A device is configured to replicate data of users. Each user can receive a quota
 
 The devices periodically publish storage reports, containing information about the data blocks they have stored. This information is used, together with the device trusts of the respective user, to control data replication.
 
+A device does not need to store the full data of a user. Instead, multiple devices can be used together to replicate the data. 
+
+
