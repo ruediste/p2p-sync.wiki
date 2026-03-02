@@ -92,6 +92,10 @@ If the other block is considered newer, the own block is merged on top of the ot
 
 This system depends on roughly synchronized clocks. However, clock skew is mitigated through the previous block link, as it allows a device with a clock lagging behind to still create blocks, as long as the other systems do not constantly create new ones.
 
+Alternative (definitely better): a logical clock such as a (vector clock)[https://queue.acm.org/detail.cfm?id=2917756] or (Interval Tree Clocks)[https://ferd.ca/interval-tree-clocks.html]
+
+TODO: work out the details
+
 ### File Storage
 
 The first version of the file storage uses a simple mapping of directories and files to blocks. Large files are split into blocks linked together using a list. Usage of existing unixFS (from IPFS) infrastructure is impractiacal due to the representation in logical blocks. In addition, options to share subdirectories (readable or writeable) place additional constraints.
