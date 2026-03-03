@@ -8,7 +8,7 @@ At its core, a user is an identity, represented by a cryptographic keypair. The 
 
 ### Device and Node
 
-The system lives on devices, which are the physical hardware that runs the software. A device can be a laptop, a phone, or a home server. Each device runs a node, which is the software that manages the storage and replication of the user data. Typically the node also allows the user to interact with the data, for example by providing a file system interface or a messaging interface.
+The system lives on devices, which are the physical hardware that runs the software. A device can be a laptop, a phone, or a home server. Each device runs a node, which is the software that manages the storage and replication of the user data. Similar a node is also identified by a key pair. Typically the node also allows the user to interact with the data, for example by providing a file system interface or a messaging interface. For this purpose, the node will store the user private key (locally).
 
 A node can be configured to replicate data for one or more users, and each user can have multiple nodes replicating their data. The nodes communicate with each other to synchronize the data and ensure that it is available even if some nodes go offline.
 
@@ -16,11 +16,32 @@ The nodes periodically publish storage reports, containing information about the
 
 A node does not need to store the full data of a user. Instead, multiple nodes can be used together to replicate the data.
 
+## P2P Mechanism Overview
+
+The system is bsed on the [IPFS stack](https://docs.ipfs.tech/concepts/), which provides many of the required mechanisms for the system. The following components are used:
+
+- [multiformats](https://multiformats.io/)
+  - multihash: A format to combine a hash with the hash function used. This greatly simplifies later changes to the hash functions
+  - multiaddr: A format to precisely represent an address, such as IP and Port
+- [Content Identifiers (CIDs)](https://docs.ipfs.tech/concepts/content-addressing/#what-is-a-cid): A hash with additional information, used everywher in IPFS to identify blocks.
+- [identify](https://github.com/libp2p/specs/blob/master/identify/README.md): Connect to other nodes and determine the own public IP. Get a list of supported protocols of the other node.
+- [autoNat](https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md): determine if the own node is reachable under a public IP (determined by identify)
+- [ipns](https://specs.ipfs.tech/ipns/ipns-record/): Allows mutable data to be stored and distributed, either via kad-dht or via pubsub. The data is limited to about 10KB. It is used to connect to nodes.
+- [bitswap](https://specs.ipfs.tech/bitswap-protocol/): protocol to load blocks from other nodes
+- [kad-dht](https://specs.ipfs.tech/routing/kad-dht/): a distributed hash table to find blocks and nodes
+- [pubsub](https://libp2p.io/docs/pubsub/): a publish-subscribe system to send messages to other nodes
+- [circuit relay](https://libp2p.io/docs/circuit-relay/): a protocol to relay messages through other nodes, used when a node is not directly reachable
+
+In addition, some new mechanisms are required:
+
+- logical clocks such as (vector clocks)[https://en.wikipedia.org/wiki/Vector_clock] with (dynamic extensions)[https://vs.inf.ethz.ch/edu/HS2015/VS/exercises/A3/DVC_Landes.pdf] or (Interval Tree Clocks)[https://gsd.di.uminho.pt/members/cbm/ps/itc2008.pdf]: to determine the order of modifications to the user data, and to resolve conflicts when multiple modifications are made concurrently.
+  - itc implementation: https://github.com/bm-w/itc-js
+
 ## Storage Layer
 
 The Storage layer manages the storage and replication of the data. To minimize the trust a user has to have into a node, all data not required for data replication is encrylpted.
 
-![alt text](storage.lofi.png)
+![Diagram of the Data Structures of the Storage Layer](storage.lofi.png)
 
 The Blocks forming the user data form a [merkle tree](https://en.wikipedia.org/wiki/Merkle_tree). The root (`StorageUserData`) is replaced for each modification.
 
@@ -38,15 +59,6 @@ Each `DataShard` is simply a list (stored in an immutable data structure) of all
 
 TODO: Conflict Resolution for claims, include claims with an older version in calculation, to avoid switching shards between nodes, stop replication if too many shards are available
 node
-
-### Required P2P Mechanisms
-
-- [multiformats](https://multiformats.io/)
-  - multihash: A format to combine a hash with the hash function used. This greatly simplifies later changes to the hash functions
-  - multiaddr: A format to precisely represent an address, such as IP and Port
-- [identify](https://github.com/libp2p/specs/blob/master/identify/README.md): connect to other nodes and determine the own public IP
-- [autoNat](https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md): determine if the node is reachable under the public IP
-- [ipns](https://specs.ipfs.tech/ipns/ipns-record/): allows mutable pointers, used together with kad and pub/sub
 
 ## Link Layer
 
@@ -109,3 +121,32 @@ Inspiration https://book.peergos.org/security/cryptree.html
 ## TODO
 
 - Conflict resolution
+
+## Technnology Choices
+
+Requirements:
+
+- Run on
+  - Windows
+  - Linux
+  - Android
+- Language should be popular
+- libp2p implementation available
+
+## Javascript/Typescript
+
+- Widely popular
+- Available on all platforms
+- helia as IPFS implementation, js-libp2p as libp2p implementation
+- Android
+  - Build app with web technologies: https://capacitorjs.com/
+  - Run node in background runner https://capacitorjs.com/docs/apis/background-runner
+  - (not used) Embedded Java Script engine: https://github.com/eclipsesource/j2v8
+- Linux/Windows
+  - Run node directly
+  - Use a web frontend. Could be wrapped in a native app (electron, neutralino.js, etc.) for better user experience, but not required
+  - could run as docker container
+
+## Java
+
+## Go
