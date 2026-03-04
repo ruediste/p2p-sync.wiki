@@ -87,24 +87,41 @@ The resulting `StorageUserData` is passed back to the logical layer for merging 
 
 ## Logical Layer
 
-The `StorageUserData` contains a link to the `UserData` block on the logical layer. This block references the data for the various subsytem.
+The `StorageUserData` contains a link to the `UserData` block on the logical layer. This block references the data for the various subsytems.
+
+### Link Layer Blocks versus Logical Objects
+
+The logical layer operates on objects. The objects form a DAG with a single root node (`UserData`).
+
+Multiple objects can be grouped into a link layer block for storage. This provides the flexibility to group related objects (think of a directory with many small files) in a single block.
+
+The logical layer also defines advanced data structures such as links and maps, which are represented using immutable data structures and can be split into multiple blocks afterwards. This enables efficient modifications of large lists or maps.
+
+TODO: specify details, check out IPLD
 
 ### Conflict Resolution
 
-User data can be updated concurrently, possibly offline, resulting in competing data versions. When a new `UserData` is created, the a link to the previous `UserData` is included (not traversable on the link layer). If a node detects another `UserData` block, it performs the following checks (in order) to determine if the other block is older than it's own block:
+User data can be updated concurrently on multiple nodes, possibly offline, resulting in competing data versions. To resolve these conflicts, vector clocks are used.
 
-- if the previous block of the own block is the other block, the other block is older
-- if the timestamp of the own block is newer than the timestamp of the other block, the other block is older
-- if the own node id is older than the node id of the other block, the other block is older
-- otherwise the other block is newer
+Each node maintains it's own vector clock (per user). Specific objects contain a vector clock as well. These objects form the points where merging occurs. The root object (`UserData`) also contains a vector clock.
 
-If the other block is considered newer, the own block is merged on top of the other block, resulting in a block which is considered newer thant the other block. The various subsystems have to define rules of how to merge data versions.
+The vector clock of a node starts out empty.
 
-This system depends on roughly synchronized clocks. However, clock skew is mitigated through the previous block link, as it allows a node with a clock lagging behind to still create blocks, as long as the other systems do not constantly create new ones.
+When a node receives a new `UserData`, it compares the local vector clock `Cl` with the clock of the `UserData` `Cd`.
 
-Alternative (definitely better): a logical clock such as a (vector clock)[https://queue.acm.org/detail.cfm?id=2917756] or (Interval Tree Clocks)[https://ferd.ca/interval-tree-clocks.html]
+- If `Cl`>=`Cd`, the received data is older than the local data and ignored
+- If `Cl`<`Cd`, the received data already contains all local data. The local `UserData` is replaced, and `Cl` is set to `clear(Cd)`
+- If `Cl`||`Cd`, a conflict occurred. The data and the clocks are merged. How merging is performed depends on the sub system.
 
-TODO: work out the details
+To increment `Cl` at the appropriate moment, a flag is added to the clock. The method `clear(x)` returns the clock `x` with with the flag cleared. `prepareModify(x)` increments and sets the flag if the flag is cleared and returns `x` unmodified otherwise.
+
+Before performing an update, `Cl` is set to `prepareModify(Cl)`. When data is modified, all referencing nodes up to (and including) the root have to be updated as well. When an object is updated, it's clock is set to `Cl`. This ensures that all referenced data has the same or a lower clock.
+
+After sending the local data to another node, `Cl` is set to `clear(Cl)`, such that the next modification causes a version increment.
+
+To merge two data versions, first merge the two root clocks by taking the node wise maximum. Then `Cl` is set to `prepareModify(clear(merged))`. Then the object graph can be traversed. All discovered conflicts need to be resolved in a way specific to the sub system. As soon as the two corresponding objects are not in conflict (based on their respective vector clocks), the traversal can be stopped.
+
+TODO: specify (vector clock)[https://queue.acm.org/detail.cfm?id=2917756]
 
 ### File Storage
 
