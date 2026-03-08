@@ -202,6 +202,14 @@ Requirements:
   - Use a web frontend. Could be wrapped in a native app (electron, neutralino.js, etc.) for better user experience, but not required
   - could run as docker container
 
+### On js-libp2p
+
+I (Ruedi) spent a week-end or two playing around with `js-libp2p` and reading through the source code. The library tries to be very modular. This inheritely makes the code more complex and harder to understand. In addition, it requires a lot more work, especially in keeping the interfaces clear and documented.
+
+I have the impression that not enough effort was put into `js-libp2p` in this area.
+
+We'll therefore use our own implementation of the IPFS protocols, heavily borrowing from `js-libp2p`.
+
 ## Java
 
 ## Go
