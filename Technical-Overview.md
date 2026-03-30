@@ -26,16 +26,28 @@ The system is bsed on the [IPFS stack](https://docs.ipfs.tech/concepts/), which 
 - [Content Identifiers (CIDs)](https://docs.ipfs.tech/concepts/content-addressing/#what-is-a-cid): A hash with additional information, used everywher in IPFS to identify blocks.
 - [identify](https://github.com/libp2p/specs/blob/master/identify/README.md): Connect to other nodes and determine the own public IP. Get a list of supported protocols of the other node.
 - [autoNat](https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md): determine if the own node is reachable under a public IP (determined by identify)
-- [ipns](https://specs.ipfs.tech/ipns/ipns-record/): Allows mutable data to be stored and distributed, either via kad-dht or via pubsub. The data is limited to about 10KB. It is used to connect to nodes.
 - [bitswap](https://specs.ipfs.tech/bitswap-protocol/): protocol to load blocks from other nodes
 - [kad-dht](https://specs.ipfs.tech/routing/kad-dht/): a distributed hash table to find blocks and nodes
-- [pubsub](https://libp2p.io/docs/pubsub/): a publish-subscribe system to send messages to other nodes
 - [circuit relay](https://libp2p.io/docs/circuit-relay/): a protocol to relay messages through other nodes, used when a node is not directly reachable
+
+Questionable:
+
+- [ipns](https://specs.ipfs.tech/ipns/ipns-record/): Allows mutable data to be stored and distributed, either via kad-dht or via pubsub. The data is limited to about 10KB. It is used to connect to nodes.
+- [pubsub](https://libp2p.io/docs/pubsub/): a publish-subscribe system to send messages to other nodes
 
 In addition, some new mechanisms are required:
 
 - logical clocks such as (vector clocks)[https://en.wikipedia.org/wiki/Vector_clock] with (dynamic extensions)[https://vs.inf.ethz.ch/edu/HS2015/VS/exercises/A3/DVC_Landes.pdf] or (Interval Tree Clocks)[https://gsd.di.uminho.pt/members/cbm/ps/itc2008.pdf]: to determine the order of modifications to the user data, and to resolve conflicts when multiple modifications are made concurrently.
   - itc implementation: https://github.com/bm-w/itc-js
+
+## Layers and Keys
+
+One design goal of the system is to avoid unnecessarily trusting systems and providers and to avoid exposing user data. To this end the there are multiple layers, each protected with separate cryptographical keys.
+
+- Storage Layer: Responsible for storing and replicating the user data. Protected with the symmetric storage layer key of the user. There is little access to the actual user data on this layer
+- Link Layer: The main purpose of the link layer is to enable garbage collecting on powerful servers, without exposing all data to the hoster of the server. Protected with the symmetric link layer key. Gives some insights into the data structure, but does not allow access to the actual data.
+- Logic Layer: The logic layer gives full read access to the user data, but no write access. Access to this layer is required to read and modify the data. Protected with the symmetric logic layer key.
+- User Key: Key pair identifying the user and providing write access. The root block of the storage layer is signed using this key.
 
 ## Storage Layer
 
@@ -43,9 +55,13 @@ The Storage layer manages the storage and replication of the data. To minimize t
 
 ![Diagram of the Data Structures of the Storage Layer](storage.lofi.png)
 
-The Blocks forming the user data form a [merkle tree](https://en.wikipedia.org/wiki/Merkle_tree). The root (`StorageUserData`) is replaced for each modification.
+The blocks forming the user data form a [merkle tree](https://en.wikipedia.org/wiki/Merkle_tree). The root (`StorageUserData`) is replaced for each modification.
 
-The `StorageUserData` block has a `dataVersion` field (could also be part of the mutable pointer, depending on implementation), which is incremented whenever the block is replaced. This is used for various purposes throughout the system.
+The `StorageUserData` block has a `version` vector clock, which is incremented whenever the block is replaced. This is the only version field visible to the storage layer and used to detect concurrent modifications.
+
+Each `DataShard` is simply a list (stored in an immutable data structure) of all the `StorageBlock`s in the shard. The blocks are sharded according to the first 32 bits of their hash, modulo a user configurable number of shards. This allows determining the shard holding a certain block without loading the whole `DataShard`.
+
+Each node stores the set of `StorageUserData`s it knows about. Only the newest, conflicting user datas are kept. If a user data comes before another known user data, it is remvoed from the set. See below for the protocol to distribute the user datas among the nodes.
 
 If a node is configured to replicate data for a `User` (`StorageQuota`), it periodically performs the following check:
 
@@ -55,10 +71,28 @@ If a node is configured to replicate data for a `User` (`StorageQuota`), it peri
   - combine their `pFailure`s by multiplications (1 if there is no `StorageClaim`)
 - If the shard with the maximum `pFailure` is above the `maxPFailure` of the user, create a `StorageClaim` and start replicating the data
 
-Each `DataShard` is simply a list (stored in an immutable data structure) of all the `StorageBlock`s in the shard.
-
 TODO: Conflict Resolution for claims, include claims with an older version in calculation, to avoid switching shards between nodes, stop replication if too many shards are available
-node
+
+When a node is replicating a shard, it loads the corresponding `DataShard`s of all current user datas and builds the union of all referenced blocks. It then ensures to store all `StorageBlock`s within the shard (along with the `DataShard` itself and the `StorageUserData`s themselves). The actual data blocks are replicated using the bitswap protocol.
+
+### Replication Protocol
+
+The nodes configured to replicate the data of a user form a dense network (meaning each node tries to connect to all other nodes) in order to replicate the user data. In addition, the nodes publish themselves in the kademlia graph as providers for the CID of the user (public key of the user key pair). This allows a new node to connect to the other nodes of the user and to resolve potential split brain scenarios.
+
+The nodes communicate using a custom protocol with the following messages:
+
+```ts
+interface wantPeerList{}
+interface havePeerList{ peers: {peerId, multiAddr[]}[] }
+interface wantUserDatas{}
+interface haveUserDatas{ datas: {version: VersionClock, hash: MultiHash}, fullSync: boolean }
+```
+
+Periodically, the nodes send a `wantUserDatas` to a random other node, which replies with a `haveUserDatas` containing all user datas kown to this node.
+
+If a new `StorageUserData` is created (happens on the logic layer, signed with the user key), the node creating the user data sends a `haveUserDatas` with the single new user data to all connected peers.
+
+If desired, a node can be instructed to send a `wantUserDatas` to all connected peers, followed by a `haveUserDatas` with `fullSync: true` to all peers, in order to synchronize all peers. This could also be setup to happen periodically, if no `fullSync` has been received for some time.
 
 ## Link Layer
 
@@ -91,7 +125,7 @@ The `StorageUserData` contains a link to the `UserData` block on the logical lay
 
 ### Link Layer Blocks versus Logical Objects
 
-The logical layer operates on objects. The objects form a DAG with a single root node (`UserData`).
+The logical layer operates on objects. The objects form a tree with a single root node (`UserData`).
 
 Multiple objects can be grouped into a link layer block for storage. This provides the flexibility to group related objects (think of a directory with many small files) in a single block.
 
