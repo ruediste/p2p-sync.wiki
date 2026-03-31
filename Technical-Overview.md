@@ -46,7 +46,7 @@ One design goal of the system is to avoid unnecessarily trusting systems and pro
 
 - Storage Layer: Responsible for storing and replicating the user data. Protected with the symmetric storage layer key of the user. There is little access to the actual user data on this layer
 - Link Layer: The main purpose of the link layer is to enable garbage collecting on powerful servers, without exposing all data to the hoster of the server. Protected with the symmetric link layer key. Gives some insights into the data structure, but does not allow access to the actual data.
-- Logic Layer: The logic layer gives full read access to the user data, but no write access. Access to this layer is required to read and modify the data. Protected with the symmetric logic layer key.
+- Data Layer: The data layer gives full read access to the user data, but no write access. Access to this layer is required to read and modify the data. Protected with the symmetric data layer key.
 - User Key: Key pair identifying the user and providing write access. The root block of the storage layer is signed using this key.
 
 ## Storage Layer
@@ -90,22 +90,22 @@ interface haveUserDatas{ datas: {version: VersionClock, hash: MultiHash}, fullSy
 
 Periodically, the nodes send a `wantUserDatas` to a random other node, which replies with a `haveUserDatas` containing all user datas kown to this node.
 
-If a new `StorageUserData` is created (happens on the logic layer, signed with the user key), the node creating the user data sends a `haveUserDatas` with the single new user data to all connected peers.
+If a new `StorageUserData` is created (happens on the data layer, signed with the user key), the node creating the user data sends a `haveUserDatas` with the single new user data to all connected peers.
 
 If desired, a node can be instructed to send a `wantUserDatas` to all connected peers, followed by a `haveUserDatas` with `fullSync: true` to all peers, in order to synchronize all peers. This could also be setup to happen periodically, if no `fullSync` has been received for some time.
 
 ## Link Layer
 
-The link layer manages the relationships between blocks. It's main purpose is to allow garbage collection without revealing the actual data content. Having access to the link layer still reveals more information as the storage layer, as for example file and directory sizes could be guessed.
+The link layer manages the relationships between blocks. It's main purpose is to allow garbage collection without revealing the actual data content. Having access to the link layer still reveals more information than the storage layer, as for example file and directory sizes could be guessed.
 
 Each user has a link layer key which are provided to the nodes which should have access. All `LinkBlock`s are encrypted with this key and stored as `StorageBlock`.
 A `LinkBlock` has the following fields:
 
 - referencedLinkBlocks: `StorageBlockId[]`
 - referencedLeafBlocks: `StorageBlockId[]`
-- data: `byte[]`; typically encrypted (logic layer)
+- data: `byte[]`; typically encrypted (data layer)
 
-The `StorageBlockId` of the link layer always contains the version the block was created with. This is important for garbage collection.
+The `StorageBlockId` of the link layer always contains the version the block was created with. This is important for garbage collection. Placing the version in the block id avoids the need to access the block itself to determine it's version.
 
 ### Garbage Collection
 
@@ -115,21 +115,21 @@ To avoid concurrent garbage collection, a node starting a garbage collection pub
 
 During garbage collection, the node periodically checks for conflicting claims. Claims are sorted by version, timestamp and node id. If a newer claim is found, the current garbage collection is aborted. When aborting GCs repeatedly, the initial delay is extended to reduce the chance of conflicts.
 
-When the garbage collection is complete, the latest data of the user is fetched. Blocks with newer versions are fetched and merged with the `DataShard`s. This process can be repeated.
+When the garbage collection is complete, the latest data of the user is fetched and merged on the data layer. During the merge, all encountered blocks in conflict with the garbage collected version are added to the storage layer. This process can be repeated.
 
-The resulting `StorageUserData` is passed back to the logical layer for merging with potentially updated user data.
+The resulting `StorageUserData` is passed back to the data layer for merging with potentially updated user data.
 
-## Logical Layer
+## Data Layer
 
-The `StorageUserData` contains a link to the `UserData` block on the logical layer. This block references the data for the various subsytems.
+The `StorageUserData` contains a link to the `UserData` block on the data layer. This block references the data for the various subsytems.
 
-### Link Layer Blocks versus Logical Objects
+### Link Layer Blocks versus Data Objects
 
-The logical layer operates on objects. The objects form a tree with a single root node (`UserData`).
+The data layer operates on objects. The objects form a tree with a single root node (`UserData`).
 
 Multiple objects can be grouped into a link layer block for storage. This provides the flexibility to group related objects (think of a directory with many small files) in a single block.
 
-The logical layer also defines advanced data structures such as links and maps, which are represented using immutable data structures and can be split into multiple blocks afterwards. This enables efficient modifications of large lists or maps.
+The data layer also defines advanced data structures such as links and maps, which are represented using immutable data structures and can be split into multiple blocks afterwards. This enables efficient modifications of large lists or maps.
 
 TODO: specify details, check out IPLD
 
@@ -197,7 +197,7 @@ Thus to our node, it would appear that a different, unknown node has performed e
 
 ### File Storage
 
-The first version of the file storage uses a simple mapping of directories and files to blocks. Large files are split into blocks linked together using a list. Usage of existing unixFS (from IPFS) infrastructure is impractiacal due to the representation in logical blocks. In addition, options to share subdirectories (readable or writeable) place additional constraints.
+The first version of the file storage uses a simple mapping of directories and files to blocks. Large files are split into blocks linked together using a list. Usage of existing unixFS (from IPFS) infrastructure is impractical due to the representation in data blocks. In addition, options to share subdirectories (readable or writeable) place additional constraints.
 
 The `UserData` block contains a link to the root `Directory` block.
 
