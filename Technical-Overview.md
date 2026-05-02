@@ -4,15 +4,17 @@
 
 ### User
 
-At its core, a user is an identity, represented by a cryptographic keypair. The public key is used as the unique identifier for the user, while the private key is used to sign modifications to the user data. The user data contains all the information about the user, such as their files, messages, and contacts. The user data is stored in a `StorageUserData` block on the storage layer, which is encrypted and replicated across nodes.
+At its core, a user is an identity, represented by a cryptographic keypair. The public key is used as the unique identifier for the user, while the private key is used to sign modifications to the user data. The user data contains all the information about the user, such as their files, messages, and contacts. The user data is stored in a `StorageUserNode` block on the storage layer, which is encrypted and replicated across nodes.
 
 ### Device and Node
 
-The system lives on devices, which are the physical hardware that runs the software. A device can be a laptop, a phone, or a home server. Each device runs a node, which is the software that manages the storage and replication of the user data. Similar a node is also identified by a key pair. Typically the node also allows the user to interact with the data, for example by providing a file system interface or a messaging interface. For this purpose, the node will store the user private key (locally).
+The system lives on devices, which are the physical hardware that runs the software. A device can be a laptop, a phone, or a home server. Each device runs a node, which is the software that manages the storage and replication of the user data. Similar to a user, a node is also identified by a key pair. Typically a node also allows the user to interact with the data, for example by providing a file system interface or a messaging interface.
 
 A node can be configured to replicate data for one or more users, and each user can have multiple nodes replicating their data. The nodes communicate with each other to synchronize the data and ensure that it is available even if some nodes go offline.
 
-The nodes periodically publish storage reports, containing information about the data blocks they have stored. This information is used, together with the node trusts of the respective user, to control data replication.
+During bootstrap, a node generates a node management key. This key can be used by users to encrypt and sign a `NodeUserConfiguration`, instructing the node to replicate the data of a user, optionally restricted by a quota. Updating the quotas is part of the normal user-data merge flow, ensuring that all participating nodes converge on the same allocation. When multiple users configure quotas for the same user, the most generous quotas take effect.
+
+The nodes periodically publish storage claims, containing information about the data blocks they have stored. This information is used, together with the node trusts of the respective user, to control data replication.
 
 A node does not need to store the full data of a user. Instead, multiple nodes can be used together to replicate the data.
 
@@ -42,57 +44,72 @@ In addition, some new mechanisms are required:
 
 ## Layers and Keys
 
-One design goal of the system is to avoid unnecessarily trusting systems and providers and to avoid exposing user data. To this end the there are multiple layers, each protected with separate cryptographical keys.
+One design goal of the system is to avoid unnecessary trust in systems and providers and to avoid exposing user data. This is achieved using multiple layers, each protected with separate cryptographical keys.
 
 - Storage Layer: Responsible for storing and replicating the user data. Protected with the symmetric storage layer key of the user. There is little access to the actual user data on this layer
 - Link Layer: The main purpose of the link layer is to enable garbage collecting on powerful servers, without exposing all data to the hoster of the server. Protected with the symmetric link layer key. Gives some insights into the data structure, but does not allow access to the actual data.
-- Data Layer: The data layer gives full read access to the user data, but no write access. Access to this layer is required to read and modify the data. Protected with the symmetric data layer key.
-- User Key: Key pair identifying the user and providing write access. The root block of the storage layer is signed using this key.
+- Data Layer: The data layer gives full access to the user data. Access to this layer is required to read and modify the data. Protected with the symmetric data layer key.
+
+In addition to the symmetric keys used to encrypt data, there are also the following key pairs used to sign modifications:
+
+- Link Signing Key: Used to sign shards and storage user roots. Required to perform garbage collection without knowing the data signing key.
+- Data Signing Key: Used to sign the actual user data. Gives full write access to all user data and configuration.
+
+## Data Model
+
+The following diagram shows the main data structures used throughout the system. The remaining sections will describe the various mechanisms in detail.
+![Data Model](data-model.lofi.png)
 
 ## Storage Layer
 
-The Storage layer manages the storage and replication of the data. To minimize the trust a user has to have into a node, all data not required for data replication is encrylpted.
+The Storage layer manages the storage and replication of the data. To minimize the trust a user has to have into a node only used for data storage and replication, all data not required for data replication is encrypted using the link layer key or data layer key.
 
-![Diagram of the Data Structures of the Storage Layer](storage.lofi.png)
+The blocks forming the user data form a [merkle tree](https://en.wikipedia.org/wiki/Merkle_tree). The root (`StorageUserRoot`) is replaced for each modification.
 
-The blocks forming the user data form a [merkle tree](https://en.wikipedia.org/wiki/Merkle_tree). The root (`StorageUserData`) is replaced for each modification.
+The `StorageUserRoot` block has a vector clock, which is incremented whenever the block is replaced. This is the main version field used by the storage layer used to detect concurrent modifications.
 
-The `StorageUserData` block has a `version` vector clock, which is incremented whenever the block is replaced. This is the only version field visible to the storage layer and used to detect concurrent modifications.
+Each `StorageShard` is simply a list (stored in an immutable data structure) of all the `StorageBlock`s in the shard. The blocks are sharded according to the first 32 bits of their hash, modulo a user configurable number of shards. This allows determining the shard holding a certain block without loading all `DataShard`s.
 
-Each `DataShard` is simply a list (stored in an immutable data structure) of all the `StorageBlock`s in the shard. The blocks are sharded according to the first 32 bits of their hash, modulo a user configurable number of shards. This allows determining the shard holding a certain block without loading the whole `DataShard`.
+Each node stores the set of `StorageUserRoot`s it knows about. Only the newest, conflicting user datas are kept. If a user data comes before another known user data, it is remvoed from the set. See below for the protocol to distribute the user datas among the nodes.
 
-Each node stores the set of `StorageUserData`s it knows about. Only the newest, conflicting user datas are kept. If a user data comes before another known user data, it is remvoed from the set. See below for the protocol to distribute the user datas among the nodes.
+If a node is configured to replicate data for a `User`, it periodically performs the following check:
 
-If a node is configured to replicate data for a `User` (`StorageQuota`), it periodically performs the following check:
-
-- Load the `StorageClaim`s of all the nodes the user configured a `NodeTrust` for
+- Load the `StorageClaim`s of all the nodes the user configured a `NodeReliabilityTrust` for
 - For each shard:
-  - Collect the `StorageClaim`s with the latest Version. Include `loading` claims which are newer than a given threshold
+  - Collect the `StorageClaim`s with the latest Version which are newer than `maxClaimAge`. Include `loading` claims which are newer than the configured `maxLoadingTime`.
   - combine their `pFailure`s by multiplications (1 if there is no `StorageClaim`)
-- If the shard with the maximum `pFailure` is above the `maxPFailure` of the user, create a `StorageClaim` and start replicating the data
+- If the shard with the maximum `pFailure` is above the `maxPFailure` of the user, create a `StorageClaim` and start replicating the data. (Subject to enough quota for the user)
 
-TODO: Conflict Resolution for claims, include claims with an older version in calculation, to avoid switching shards between nodes, stop replication if too many shards are available
+As Storage claims for a node are only created by the node itself, a simple version field is enough to detect stale claims.
 
-When a node is replicating a shard, it loads the corresponding `DataShard`s of all current user datas and builds the union of all referenced blocks. It then ensures to store all `StorageBlock`s within the shard (along with the `DataShard` itself and the `StorageUserData`s themselves). The actual data blocks are replicated using the bitswap protocol.
+TODO: Stop replication if too many shards are available; Detect and handle if two nodes start replicating a shard at the same time.
+
+When a node is replicating a shard, it loads the corresponding `DataShard`s of all current `StorageUserRoot`s and builds the union of all referenced blocks. It then ensures to store all `StorageBlock`s within the shard (along with the `StorageShard` itself and the `StorageUserRoot`s themselves). The actual data blocks are replicated using the bitswap protocol.
 
 ### Replication Protocol
 
-The nodes configured to replicate the data of a user form a dense network (meaning each node tries to connect to all other nodes) in order to replicate the user data. In addition, the nodes publish themselves in the kademlia graph as providers for the CID of the user (public key of the user key pair). This allows a new node to connect to the other nodes of the user and to resolve potential split brain scenarios.
+The nodes configured to replicate the data of a user (user nodes) form a dense network (meaning each node tries to connect to all other nodes) in order to replicate the user data. In addition, the nodes publish themselves in the kademlia graph as providers for the CID of the user (public key of the user key pair). This allows a new node to connect to the other nodes of the user and to resolve potential split brain scenarios.
 
 The nodes communicate using a custom protocol with the following messages:
 
 ```ts
-interface wantPeerList{}
-interface havePeerList{ peers: {peerId, multiAddr[]}[] }
-interface wantUserDatas{}
-interface haveUserDatas{ datas: {version: VersionClock, hash: MultiHash}, fullSync: boolean }
+interface wantNodeList{}
+interface haveNodeList{ nodes: {nodeId, multiAddr[]}[] }
+interface wantUserRoots{}
+interface haveUserRoots{ roots: {version: VersionClock, hash: MultiHash}, fullSync: boolean }
 ```
 
-Periodically, the nodes send a `wantUserDatas` to a random other node, which replies with a `haveUserDatas` containing all user datas kown to this node.
+Periodically, the nodes send a `wantUserRoots` to a random other node, which replies with a `haveUserRoots` containing all user datas kown to this node.
 
-If a new `StorageUserData` is created (happens on the data layer, signed with the user key), the node creating the user data sends a `haveUserDatas` with the single new user data to all connected peers.
+If a new `StorageUserRoot` is created, the node creating the user root sends a `haveUserRoots` with the single new user root to all connected nodes.
 
-If desired, a node can be instructed to send a `wantUserDatas` to all connected peers, followed by a `haveUserDatas` with `fullSync: true` to all peers, in order to synchronize all peers. This could also be setup to happen periodically, if no `fullSync` has been received for some time.
+If desired, a node can be instructed to send a `wantUserRoots` to all connected nodes, followed by a `haveUserRoots` with `fullSync: true` to all nodes, in order to synchronize all nodes. This could also be setup to happen periodically, if no `fullSync` has been received for some time.
+
+### User Node Connection Management
+
+The `UserNodeController` keeps track of all information related to user nodes and manages connections and retries.
+
+User Nodes discovered for a user via Kademlia, as well as nodes discovered via mDNS are considered `candidates` and it is attempted to establish a connection with them. If the connection is successful and the node has the storage key of the desired user, the node is considered `verified`. If the connection fails, or if the node does not have the key of a desired user, this is marked as well. All information stored is checked periodically. Also, if no connection can be established or a node does not have the key of a desired user, the node is removed from the `UserNodeController` after a timeout.
 
 ## Link Layer
 
@@ -109,45 +126,40 @@ The `StorageBlockId` of the link layer always contains the version the block was
 
 ### Garbage Collection
 
-When a node has the link layer key of a user, it can traverse the `LinkLayer` blocks and collect the set of all `StorageBlocks` which are reachable. It can then recreate the `DataShard`s of the storage layer, thus performing garbage collection. To faciliate this process, `LinkBlock`s should contain minimal data. As much data as possible should be stored in leaf blocks, as they do not need to be available for link traversal. It might still be beneficial to store some data within the `LinkBlock`s, as references to other blocks can simply be represented as indes into the `referenceLinkBlocks` or `referenceLeafBlocks` list, avoiding the cost of repeating the block IDs.
+When a node has the link layer key of a user, it can traverse the `LinkLayer` blocks and collect the set of all `StorageBlocks` which are reachable. It can then recreate the `DataShard`s of the storage layer, thus performing garbage collection. To faciliate this process, `LinkBlock`s should contain minimal data. As much data as possible should be stored in leaf blocks, as they do not need to be available for link traversal. It might still be beneficial to store some data within the `LinkBlock`s, as references to other blocks can simply be represented as index into the `referenceLinkBlocks` or `referenceLeafBlocks` list, avoiding the cost of repeating the block IDs.
 
-To avoid concurrent garbage collection, a node starting a garbage collection publishes a `GarbageCollectionClaim` (encrypted with the link layer key) containing the version and the timestamp. After a short delay, the garbage collection starts.
+To avoid concurrent garbage collection, a node starting a garbage collection publishes a `GarbageCollectionClaim` (encrypted with the link layer key) containing the version and the timestamp. After a short delay, the garbage collection starts.During garbage collection, the node periodically checks for conflicting claims. Claims are sorted by version, timestamp and node id. If a newer claim is found, the current garbage collection is aborted. When aborting GCs repeatedly, the initial delay is extended to reduce the chance of conflicts.
 
-During garbage collection, the node periodically checks for conflicting claims. Claims are sorted by version, timestamp and node id. If a newer claim is found, the current garbage collection is aborted. When aborting GCs repeatedly, the initial delay is extended to reduce the chance of conflicts.
-
-When the garbage collection is complete, the latest data of the user is fetched and merged on the data layer. During the merge, all encountered blocks in conflict with the garbage collected version are added to the storage layer. This process can be repeated.
-
-The resulting `StorageUserData` is passed back to the data layer for merging with potentially updated user data.
+During garbage collection, the `gcVersion` is incremented. This allows to use the more recently garbage collected root to be used as base when merging concurrent roots. See the data layer merge description for details.
 
 ## Data Layer
 
-The `StorageUserData` contains a link to the `UserData` block on the data layer. This block references the data for the various subsytems.
+The `StorageUserRoot` contains a link to the `DataUserRoot` block on the data layer. This block references the data for the various subsytems.
 
 ### Link Layer Blocks versus Data Objects
 
-The data layer operates on objects. The objects form a tree with a single root node (`UserData`).
+The data layer operates on objects. The objects form a tree with a single root node (`DataUserRoot`).
 
 Multiple objects can be grouped into a link layer block for storage. This provides the flexibility to group related objects (think of a directory with many small files) in a single block.
 
 The data layer also defines advanced data structures such as links and maps, which are represented using immutable data structures and can be split into multiple blocks afterwards. This enables efficient modifications of large lists or maps.
 
-TODO: specify details, check out IPLD
-
 ### Conflict Resolution
 
 User data can be updated concurrently on multiple nodes, possibly offline, resulting in competing data versions. To resolve these conflicts, vector clocks are used.
 
-Each node maintains it's own vector clock (per user). Specific objects contain a vector clock as well. These objects form the points where merging occurs. The root object (`UserData`) also contains a vector clock.
+Each node maintains it's own vector clock (per user). Specific objects contain a vector clock as well. These objects form the points where merging occurs. The root object (`DataUserRoot`) also contains a vector clock.
 
 The vector clock of a node starts out empty.
 
-When a node receives a new `UserData`, it compares the local vector clock `Cl` with the clock of the `UserData` `Cd`.
+When a node receives a new `DataUserRoot`, it compares the local vector clock `Cl` with the clock of the `DataUserRoot` `Cd`.
 
-- If `Cl`>=`Cd`, the received data is older than the local data and ignored
-- If `Cl`<`Cd`, the received data already contains all local data. The local `UserData` is replaced, and `Cl` is set to `clear(Cd)`
+- If `Cl`=`Cd`, the received data is equal to the local data. If the `gcVersion` of the local data is older than the `gcVersion` of the received data, the received data is used as if `Cl`<`Cd`
+- If `Cl`>`Cd`, the received data is older than the local data and ignored
+- If `Cl`<`Cd`, the received data newer and already contains all local data. The local `StorageUserRoot` is replaced, and `Cl` is set to `clear(Cd)`
 - If `Cl`||`Cd`, a conflict occurred. The data and the clocks are merged. How merging is performed depends on the sub system.
 
-To increment `Cl` at the appropriate moment, a flag is added to the clock. The method `clear(x)` returns the clock `x` with with the flag cleared. `prepareModify(x)` increments and sets the flag if the flag is cleared and returns `x` unmodified otherwise.
+To increment `Cl` at the appropriate moment, a flag is added to the clock. The method `clear(x)` returns the clock `x` with with the flag cleared. `prepareModify(x)` increments and sets the flag if the flag is cleared and returns `x` unmodified otherwise. Note that this flag is not part of the clocks stored in the data. It is only kept for the local vector clock.
 
 Before performing an update, `Cl` is set to `prepareModify(Cl)`. When data is modified, all referencing nodes up to (and including) the root have to be updated as well. When an object is updated, it's clock is set to `Cl`. This ensures that all referenced data has the same or a lower clock.
 
@@ -155,7 +167,11 @@ After sending the local data to another node, `Cl` is set to `clear(Cl)`, such t
 
 To merge two data versions, first merge the two root clocks by taking the node wise maximum. Then `Cl` is set to `prepareModify(clear(merged))` to make sure the resulting clock has an version increase. Then the object graph can be traversed. All discovered conflicts need to be resolved in a way specific to the sub system. As soon as the two corresponding objects are not in conflict (based on their respective vector clocks), the traversal can be stopped.
 
-TODO: specify (vector clock)[https://queue.acm.org/detail.cfm?id=2917756]
+When merging, updated `StorageShards` need to be created. To do so, the `gcVersion`s are compared. If they are equal or concurrent, the resulting shards are built by taking the union of the shards of the two roots. This avoid performing a costly tree traversal.
+
+If one `gcVersion` is newer, the newer version is used as base. When merging, when using data from the other root (such as a sub directory), the blocks have to be traversed on the link layer until encountering a block which is already part of the base root. All traversed blocks are added to the new shards.
+
+These rules ensure that a garbage collection is not undone by merging a garbage collected root with a non-garbage collected one, effectively undoing the garbage collection.
 
 ### Dynamic Vector Clocks
 
@@ -201,15 +217,21 @@ The first version of the file storage uses a simple mapping of directories and f
 
 The `UserData` block contains a link to the root `Directory` block.
 
-When conflicting
+#### Conflict Handling
+
+All file-system level objects (directories, files) carry their own vector clock. When two replicas produce competing versions of the tree, conflicts are resolved as follows: Directory objects merge by comparing the vector clocks on each entry (file or sub-directory). If one clock dominates the other entry is discarded. Concurrent entries are merged by deterministically picking the lexicographically smaller CID and attaching a `conflict` flag to the other entry so that a resolution workflow can be triggered.
+
+Tombstones are kept for deleted entries until their clock is observed by all peers to prevent deleted files from reappearing. Delete/Modify conflicts are also flagged with `conflict`
 
 ### Directory Subdir Access
 
 Inspiration https://book.peergos.org/security/cryptree.html
 
-## TODO
+## Node Management
 
-- Conflict resolution
+Each node has a management key pair. A user knowing the management private key (stored in `UserData`) can create, encrypt and sign new `NodeConfiguration`s, referencing `NodeUserConfiguration`s. The `NodeUserConfiguration`s contain storage quotas and the keys for a user (subset of storage/data/link/user). The quotas define how much storage space the node should use maximally to replicate data for this user.
+
+The `NodeConfiguration`s are stored in the `UserStorageData`. Multiple users can create `NodeConfiguration` for a single node. The node merges all available configurations, using the union of the available keys and the maximum storage quota per user.
 
 ## Technnology Choices
 
@@ -222,7 +244,7 @@ Requirements:
 - Language should be popular
 - libp2p implementation available
 
-## Javascript/Typescript
+### Javascript/Typescript
 
 - Widely popular
 - Available on all platforms
@@ -235,15 +257,3 @@ Requirements:
   - Run node directly
   - Use a web frontend. Could be wrapped in a native app (electron, neutralino.js, etc.) for better user experience, but not required
   - could run as docker container
-
-### On js-libp2p
-
-I (Ruedi) spent a week-end or two playing around with `js-libp2p` and reading through the source code. The library tries to be very modular. This inheritely makes the code more complex and harder to understand. In addition, it requires a lot more work, especially in keeping the interfaces clear and documented.
-
-I have the impression that not enough effort was put into `js-libp2p` in this area.
-
-We'll therefore use our own implementation of the IPFS protocols, heavily borrowing from `js-libp2p`.
-
-## Java
-
-## Go
