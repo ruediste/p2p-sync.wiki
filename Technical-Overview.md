@@ -20,34 +20,21 @@ A node does not need to store the full data of a user. Instead, multiple nodes c
 
 ## P2P Mechanism Overview
 
-The system is based on the [IPFS stack](https://docs.ipfs.tech/concepts/), which provides many of the required mechanisms for the system. The following components are used:
+Some aspects of the system are inspired by `IPFS` and `lib-p2p`. However, the whole `IPFS` system is quite complex, the quality of the `lib-p2p` implementations is questionable, and many features are not required for `p2p-sync`. Therefore a custom implementation is used with the following features:
 
-- [multiformats](https://multiformats.io/)
-  - multihash: A format to combine a hash with the hash function used. This greatly simplifies later changes to the hash functions
-  - multiaddr: A format to precisely represent an address, such as IP and Port
-- [Content Identifiers (CIDs)](https://docs.ipfs.tech/concepts/content-addressing/#what-is-a-cid): A hash with additional information, used everywhere in IPFS to identify blocks.
-- [identify](https://github.com/libp2p/specs/blob/master/identify/README.md): Connect to other nodes and determine the own public IP. Get a list of supported protocols of the other node.
-- [autoNat](https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md): determine if the own node is reachable under a public IP (determined by identify)
-- [bitswap](https://specs.ipfs.tech/bitswap-protocol/): protocol to load blocks from other nodes
-- [kad-dht](https://specs.ipfs.tech/routing/kad-dht/): a distributed hash table to find blocks and nodes
-- [circuit relay](https://libp2p.io/docs/circuit-relay/): a protocol to relay messages through other nodes, used when a node is not directly reachable
-
-Questionable:
-
-- [ipns](https://specs.ipfs.tech/ipns/ipns-record/): Allows mutable data to be stored and distributed, either via kad-dht or via pubsub. The data is limited to about 10KB. It is used to connect to nodes.
-- [pubsub](https://libp2p.io/docs/pubsub/): a publish-subscribe system to send messages to other nodes
-
-In addition, some new mechanisms are required:
-
-- logical clocks such as [vector clocks](https://en.wikipedia.org/wiki/Vector_clock) with [dynamic extensions](https://vs.inf.ethz.ch/edu/HS2015/VS/exercises/A3/DVC_Landes.pdf) or [Interval Tree Clocks](https://gsd.di.uminho.pt/members/cbm/ps/itc2008.pdf): to determine the order of modifications to the user data, and to resolve conflicts when multiple modifications are made concurrently.
-  - itc implementation: https://github.com/bm-w/itc-js
+- Nodes are identified by a keypair
+- All connections are encrypted using [noise](https://noiseprotocol.org/)
+- public address discovery and connection checks for operation behind NAT gateways
+- relay for operation if a connection from outside is not possible
+- kademlia table for node discovery
+- mDNS for local node discovery
 
 ## Layers and Keys
 
-One design goal of the system is to avoid unnecessary trust in systems and providers and to avoid exposing user data. This is achieved using multiple layers, each protected with separate cryptographical keys.
+One design goal of the system is to avoid unnecessary trust in systems and providers and to avoid exposing user data. This is achieved using multiple layers, each protected with separate cryptographic keys.
 
 - Storage Layer: Responsible for storing and replicating the user data. Protected with the symmetric storage layer key of the user. There is little access to the actual user data on this layer
-- Link Layer: The main purpose of the link layer is to enable garbage collecting on powerful servers, without exposing all data to the hoster of the server. Protected with the symmetric link layer key. Gives some insights into the data structure, but does not allow access to the actual data.
+- Link Layer: The main purpose of the link layer is to enable garbage collecting on powerful servers, without exposing all data to the hosting provider of the server. Protected with the symmetric link layer key. Gives some insights into the data structure, but does not allow access to the actual data.
 - Data Layer: The data layer gives full access to the user data. Access to this layer is required to read and modify the data. Protected with the symmetric data layer key.
 
 In addition to the symmetric keys used to encrypt data, there are also the following key pairs used to sign modifications:
