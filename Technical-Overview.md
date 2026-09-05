@@ -169,13 +169,15 @@ The standard discussion of vector clocks presumes a static number of nodes. Howe
 - left nodes should eventually not occupy any storage in the data structure (removed from vector clocks, no more references in the management data structures)
 - the process of leaving must complete without interaction of the node which left
 
-To support this, first the `DataUserRoot` contains a bidirectional map between a `nodeNr` and the node id (public key). The `nodeNr` is a small integer. This allows the vector clocks to be represented in a compact form. In addition, each entry in the map as well as the whole map has a vector clock. Then there is also a `nextNodeNr` variable, initialize to 0.
+For the basics about DVCs, refer the the [algorithm documentation](DVC_Algorithm_Documentation.md).
 
-If a node joins, he initializes his `nodeNr` to `nextNodeNr` and initializes `Cl=prepareModify(userData.clock)`. Then he adds the entry for the `nodeNr` to the `nodeNr` map and increases `nextNodeNr`. The clock of the new entry, as well as the map are set to `Cl`.
+To implement the DVC, the `DataUserRoot` contains a bidirectional map between a `nodeNr` and the node id (public key). The `nodeNr` is a small integer. This allows the vector clocks to be represented in a compact form. In addition, each entry in the map as well as the whole map has a vector clock. Then there is also a `nextNodeNr` variable, initialize to 0.
 
-When it is decided that a node should leave, the `leaving` flag of the respective `nodeNr` map entry is set (and the clock updated). The leaving process is completed as soon as the vector clock of a `leaving` entry is less than the clock of the `DataUserRoot` for all active (non-leaving) nodes. This implies that all nodes in the system have seen the node leave and all potential changes from the leaving node floating around are combined. At this point, the entry is removed from the map. From this point on, when updating a vector clock, the entries for the unknown `nodeNr`s are discarded.
+If a node joins, he initializes his `nodeNr` to `nextNodeNr` and initializes `Cl=prepareModify(userData.clock)`. Then he adds the entry for the `nodeNr` to the `nodeNr` map and increases `nextNodeNr`. The clock of the new entry, as well as the map are set to `Cl`. In addition, the node generates a random join id (min 128 bit for collision resistance), stores it in the map entry and locally.
 
-Alternatively, the system could work without a `nextNodeNr` and a joining node could pick any free `NodeNr`. However, upon leaving, the `nodeNr` would have to be removed from all vector clocks, resulting in a possible huge data modification. We believe the minor disadvantage of the ever increasing `nodeNr`s are the better choice.
+When it is decided that a node should leave, the `leaving` flag of the respective `nodeNr` map entry is set (and the clock updated). The leaving process is completed as soon as the vector clock of a `leaving` entry is less than the clock of the `DataUserRoot` for all active (non-leaving) nodes. This implies that all nodes in the system have seen the node leave and all potential changes from the leaving node floating around are combined. At this point, the entry is removed from the map. From this point on, when updating a vector clock, the entries for the unknown `nodeNr`s are discarded. To avoid the leaving node accidentially re-joining the cluster, evicted `joinIds`s are stored in a list. Whenever a node receives a `DataUserRoot` where his node is marked as leaving, or it's `joinId` is in the evicted list, it discards all local data and re-joins the cluster.
+
+Alternatively, the system could work without a `nextNodeNr` and a joining node could pick any free `NodeNr`. However, upon leaving, the `nodeNr` would have to be removed from all vector clocks simultanously, resulting in a possible huge data modification. We believe the minor disadvantage of the ever increasing `nodeNr`s are the better choice.
 
 When merging two `DataUserRoot`s `a` and `b` with a conflicting clock in the `nodeNr` map, the following logic is used:
 
@@ -191,12 +193,6 @@ Let `a.clock` and `b.clock` denote the vector clocks of `a` and `b`. `e.clock` i
    Finally, the data from `b` has to be traversed. All the entries from all vector clocks in `b` have to be mapped to the new `nodeNr`s. The traversal can be stopped as soon as there is no conflicting entry in a vector clock, usually keeping the amount of data that has to be processed relatively small.
 
 1. **Remove Leaved Nodes**: finally, it can be checked for all `leaving` entries if the condition for a completed leave process has been satisfied (see above). Such entries can be removed.
-
-The final observation is to what happens if a node joins based on `DataUserRoot` `a`, adds a new `nodeNr` to the data, performs some modifications and sends them back to other nodes. Those nodes can then decide that the node should leave and complete the leaving process.
-
-Afterwards, our node could receive a new `DataUserRoot` `b`, containing no remaining trace in the vector clocks that the node has already joined, modified some data and sent it back to the other nodes. However, the changes in the data remain.
-
-Thus to our node, it would appear that a different, unknown node has performed exactly the same changes. All subsystems have to be aware of the possibility of this condition. Depending on requirements, they can react differently to this condition. If the content has not been modified on either side, no conflict arises. Otherwise it is equivalent to a concurrent change.
 
 ### File Storage
 

@@ -11,8 +11,30 @@ Based on T. Landes, "Dynamic Vector Clocks for Consistent Ordering of Events in 
 The algorithm operates under an asynchronous distributed system model defined by processes, events, and messages:
 
 - **Process Model:** A distributed computation consists of a dynamic set of processes $P$. Processes do not share memory and act independently.
+
+- **Event Model:** Each process $p_i$ executes a sequence of events $E_i = \{e_i^1, e_i^2, \dots\}$. These events are atomic and totally ordered locally by the program order ($\rightarrow$). Events are internal state changes, send or receive events.
+
 - **Message Model:** Processes communicate exclusively by sending and receiving messages over a network. Messages are assumed to be delivered reliably and with a finite delay, but they are not strictly guaranteed to arrive in FIFO order unless explicitly enforced by the underlying channel.
-- **Event Model:** Each process $p_i$ executes a sequence of events $E_i = \{e_i^1, e_i^2, \dots\}$. These events are atomic and totally ordered locally by the program order. Events are typically internal state changes, send events, or receive events. Send and receive events introduce synchronization dependencies between different processes, extending the local sequence into a global partial order known as the "happened before" relation.
+
+  When a send event $e_i^x$ is received by process $p_j$, a receive event $e_j^y$ is created, introducing a synchronization dependency between the two process. This extends the local sequence into a global partial order known as the "happened before" relation.
+
+### The "Happened Before" Relation ($\Rightarrow$)
+
+To trace causal dependencies across local execution sequences, Lamport defined the "happened before" relation ($\Rightarrow$) as the smallest strict partial order on the global set of events $E$:
+
+- Local Precedence: If $e_i^x \rightarrow e_i^y$ within the same process $p_i$, then $e_i^x \Rightarrow e_i^y$.
+- Message Causality: If $e_i^x$ is the sending of a message and $e_j^y$ is the receipt of that same message by process $p_j$, then $e_i^x \Rightarrow e_j^y$.
+- Transitivity: If $e_i^x \Rightarrow e_j^y$ and $e_j^y \Rightarrow e_k^z$, then $e_i^x \Rightarrow e_k^z$.
+
+If two events $e_i^x$ and $e_j^y$ have no causal dependency in either direction ($\neg(e_i^x \Rightarrow e_j^y) \land \neg(e_j^y \Rightarrow e_i^x)$), they are defined as concurrent ($e_i^x \parallel e_j^y$) and may execute in parallel.
+
+### Logical Clocks
+
+Logical clocks map events to logical timestamp values $C$ to quantify causality without physical time. Any correct logical clock must satisfy
+
+$e_i^x \Rightarrow e_j^y \implies C(e_i^x) < C(e_j^y)$.
+
+There are various ways to create a logical clocks. Here we describe the Distributed Vector Clock.
 
 ## 3. Data Structure
 
@@ -46,6 +68,12 @@ $$C_i(e_i^x)[k] = C_j(e_j^y)[k]$$
 
 $$C_i(e_i^x)[k] = \max(C_i(e_i^{x-1})[k], C_j(e_j^y)[k])$$
 
+### 5.3 Message Sending
+
+Send messages do not result in a change of the clock. Thus for a send event $e_i^x$:
+
+$$C_i(e_i^x) = C_i(e_i^{x-1})$$
+
 ### 5.2 Local Event Execution
 
 For any event $e_i^x$ occurring on peer $p_i$ (including send events, receive events, and internal state changes), the peer increments its own scalar clock value in the map:
@@ -54,11 +82,9 @@ $$C_i(e_i^x)[i] = C_i(e_i^{x-1})[i] + 1$$
 
 ## 6. Dependency and Concurrency Checking
 
-To evaluate the causal relationships between events, the associative maps are compared based on a redefined "happened before" relation.
-
 ### 6.1 The "Happened Before" Relation ($<$)
 
-The strict clock condition $C_i(e_i^x) < C_j(e_j^y)$ evaluates to true if and only if both of the following conditions are met:
+The $<$ relation between two clocks $C_i(e_i^x) < C_j(e_j^y)$ evaluates to true if and only if both of the following conditions are met:
 
 1. The two clock maps are not identical: $C_i(e_i^x) \neq C_j(e_j^y)$
 2. For every peer ID $k$ present in the keys of $C_i(e_i^x)$, that same peer ID $k$ exists in $C_j(e_j^y)$, and the associated scalar value in $C_i$ is less than or equal to the scalar value in $C_j$:
